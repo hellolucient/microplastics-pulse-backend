@@ -18,6 +18,11 @@ jobs:
     
     steps:
     - name: Wake up Railway and trigger automation
+      env:
+        # Same value as Railway TRIGGER_SECRET and the Cloudflare Worker secret.
+        # When unset, the header is omitted. Once Railway has TRIGGER_SECRET set,
+        # add this Actions secret or the 01:57 call wakes the service but gets 401.
+        TRIGGER_SECRET: ${{ secrets.TRIGGER_SECRET }}
       run: |
         echo "🚀 Triggering daily automation at $(date -u)"
         echo "This will wake up Railway and run the full automation suite"
@@ -25,11 +30,17 @@ jobs:
         # Set timeout to prevent hanging
         timeout=120
         
-        # Call the automation endpoint with timeout
+        # Call the automation endpoint with timeout.
+        # Send the trigger secret only when the Actions secret is configured.
+        secret_args=()
+        if [ -n "$TRIGGER_SECRET" ]; then
+          secret_args+=(-H "X-Trigger-Secret: $TRIGGER_SECRET")
+        fi
         response=$(curl -s -w "\n%{http_code}" \
           --max-time $timeout \
           -X POST \
           -H "Content-Type: application/json" \
+          "${secret_args[@]}" \
           https://microplastics-pulse-backend-production.up.railway.app/api/admin/trigger-automation 2>&1) || curl_exit_code=$?
         
         # Check if curl itself failed (connection error, timeout, etc.)

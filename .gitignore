@@ -21,3 +21,7 @@ yarn-error.log*
 .DS_Store 
 .vercel
 .env*.local
+
+# Cloudflare Worker local state and secrets
+.wrangler/
+.dev.vars
