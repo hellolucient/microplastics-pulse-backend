@@ -159,8 +159,8 @@ app.use(cors({
   }
 }));
 
-// Lock admin and write routes. Public reads are unchanged.
-// Fail-open until TRIGGER_SECRET or SUPABASE_JWT_SECRET is set. See lib/adminAuth.js.
+// Lock every route except the public allowlist. Fail-open until TRIGGER_SECRET is set.
+// Session checks use the existing Supabase client. See lib/adminAuth.js.
 app.use(adminAuth);
 
 // --- API Endpoints ---

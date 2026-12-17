@@ -1,39 +1,13 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const crypto = require('crypto');
 const express = require('express');
 const {
   adminAuth,
-  verifySupabaseSessionJwt,
+  normalizePath,
+  isPublicPath,
   resetFailOpenWarningForTests,
+  setAuthClientForTests,
 } = require('../lib/adminAuth');
-
-const JWT_SECRET = 'test-jwt-secret';
-const SUPABASE_URL = 'https://example.supabase.co';
-
-function signJwt(payload, secret = JWT_SECRET, header = { alg: 'HS256', typ: 'JWT' }) {
-  const encode = (obj) => Buffer.from(JSON.stringify(obj)).toString('base64url');
-  const h = encode(header);
-  const p = encode(payload);
-  const data = `${h}.${p}`;
-  if (header.alg === 'none') return `${data}.`;
-  const sig = crypto.createHmac('sha256', secret).update(data).digest('base64url');
-  return `${data}.${sig}`;
-}
-
-function userToken(overrides = {}) {
-  const now = Math.floor(Date.now() / 1000);
-  return signJwt({
-    sub: 'user-1',
-    email: 'admin@example.com',
-    role: 'authenticated',
-    aud: 'authenticated',
-    iss: `${SUPABASE_URL}/auth/v1`,
-    exp: now + 3600,
-    iat: now,
-    ...overrides,
-  });
-}
 
 function app() {
   const server = express();
@@ -49,6 +23,7 @@ function app() {
   server.get('/api', (_req, res) => res.send('up'));
   server.post('/api/admin/trigger-automation', (_req, res) => res.json({ ok: true }));
   server.get('/api/admin/automation-logs', (_req, res) => res.json({ ok: true }));
+  server.get('/api/admin/cron-status', (_req, res) => res.json({ ok: true }));
   server.all('/api/trigger-fetch', (_req, res) => res.json({ ok: true }));
   server.post('/api/regenerate-image', (_req, res) => res.json({ ok: true }));
   server.get('/admin/missing-images', (_req, res) => res.type('html').send('<p>tool</p>'));
@@ -75,138 +50,178 @@ async function withServer(fn) {
   }
 }
 
+function fakeAuth(handler) {
+  return {
+    auth: {
+      getUser: handler,
+    },
+  };
+}
+
 test.beforeEach(() => {
   delete process.env.TRIGGER_SECRET;
   delete process.env.SUPABASE_JWT_SECRET;
   delete process.env.SUPABASE_URL;
+  delete process.env.SUPABASE_SERVICE_KEY;
+  delete process.env.SUPABASE_ANON_KEY;
   resetFailOpenWarningForTests();
 });
 
-test('fail-open when neither secret is configured', async () => {
+test('normalizePath folds case, slashes, dots, and encoding', () => {
+  assert.equal(normalizePath('/API/admin/trigger-automation'), '/api/admin/trigger-automation');
+  assert.equal(normalizePath('/api/trigger-fetch/'), '/api/trigger-fetch');
+  assert.equal(normalizePath('/admin/missing-images/'), '/admin/missing-images');
+  assert.equal(normalizePath('/api/Admin/cron-status'), '/api/admin/cron-status');
+  assert.equal(normalizePath('/api/admin/cron-status/'), '/api/admin/cron-status');
+  assert.equal(normalizePath('/api//admin///cron-status'), '/api/admin/cron-status');
+  assert.equal(normalizePath('/api/admin/%63ron-status'), '/api/admin/cron-status');
+  assert.equal(normalizePath('/api%2Fadmin%2Fcron-status'), '/api/admin/cron-status');
+  assert.equal(normalizePath('/api/./admin/cron-status'), '/api/admin/cron-status');
+  assert.equal(normalizePath('/API/latest-news/'), '/api/latest-news');
+  assert.equal(isPublicPath('/API/latest-news/'), true);
+  assert.equal(isPublicPath('/api/admin/../latest-news'), false);
+  assert.equal(isPublicPath('/api/admin/cron-status'), false);
+});
+
+test('fail-open when TRIGGER_SECRET is unset, even if Supabase env is present', async () => {
+  process.env.SUPABASE_URL = 'https://example.supabase.co';
+  process.env.SUPABASE_SERVICE_KEY = 'service-key';
+  process.env.SUPABASE_JWT_SECRET = 'ignored';
   await withServer(async (base) => {
-    const res = await fetch(`${base}/api/admin/trigger-automation`, { method: 'POST' });
+    const res = await fetch(`${base}/API/admin/trigger-automation`, { method: 'POST' });
     assert.equal(res.status, 200);
     assert.deepEqual(await res.json(), { ok: true });
   });
 });
 
-test('public reads and collect-email stay open when auth is configured', async () => {
+test('public reads and collect-email stay open when the lock is on', async () => {
   process.env.TRIGGER_SECRET = 'trigger-secret';
-  process.env.SUPABASE_JWT_SECRET = JWT_SECRET;
-  process.env.SUPABASE_URL = SUPABASE_URL;
   await withServer(async (base) => {
     for (const path of [
       '/api/latest-news',
-      '/api/latest-news/search',
+      '/API/latest-news/',
+      '/api/latest-news/search?q=plastic',
       '/api/story/abc',
+      '/api/story/abc/',
       '/api/rag-documents/public',
       '/api/rag-documents/public/list',
       '/api/rag-documents/public/search?q=plastic',
       '/api/rag-documents/public/doc-1',
       '/api',
+      '/API/',
     ]) {
       const res = await fetch(`${base}${path}`);
       assert.equal(res.status, 200, path);
     }
+    // Express does not mount this URL on the news handler. It must stay off the lock.
+    const doubled = await fetch(`${base}/api//latest-news`);
+    assert.notEqual(doubled.status, 401);
     const email = await fetch(`${base}/api/collect-email`, { method: 'POST' });
     assert.equal(email.status, 200);
   });
 });
 
-test('protected routes reject missing and wrong credentials', async () => {
+test('case, slash, and encoded admin paths are rejected with no credentials', async () => {
   process.env.TRIGGER_SECRET = 'trigger-secret';
-  process.env.SUPABASE_JWT_SECRET = JWT_SECRET;
-  process.env.SUPABASE_URL = SUPABASE_URL;
   await withServer(async (base) => {
     const paths = [
-      ['POST', '/api/admin/trigger-automation'],
-      ['GET', '/api/admin/automation-logs'],
-      ['POST', '/api/trigger-fetch'],
+      ['POST', '/API/admin/trigger-automation'],
+      ['GET', '/API/trigger-fetch'],
+      ['GET', '/api/trigger-fetch/'],
+      ['GET', '/admin/missing-images/'],
+      ['GET', '/api/Admin/cron-status'],
+      ['GET', '/api/admin/cron-status/'],
+      ['GET', '/api//admin///cron-status'],
+      ['GET', '/api/admin/%63ron-status'],
+      ['GET', '/api%2Fadmin%2Fcron-status'],
       ['POST', '/api/regenerate-image'],
       ['POST', '/api/admin/chat'],
+      ['GET', '/api/admin/automation-logs'],
     ];
     for (const [method, path] of paths) {
       const res = await fetch(`${base}${path}`, { method });
-      assert.equal(res.status, 401, path);
+      assert.equal(res.status, 401, `${method} ${path} -> ${res.status}`);
     }
-    const wrong = await fetch(`${base}/api/admin/trigger-automation`, {
+    const page = await fetch(`${base}/admin/missing-images/`);
+    assert.match(page.headers.get('content-type') || '', /html/);
+
+    const wrong = await fetch(`${base}/API/admin/trigger-automation`, {
       method: 'POST',
       headers: { 'X-Trigger-Secret': 'nope' },
     });
     assert.equal(wrong.status, 401);
+  });
+});
 
-    const queryOnApi = await fetch(
-      `${base}/api/admin/trigger-automation?access_token=${encodeURIComponent(userToken())}`,
-      { method: 'POST' }
-    );
+test('X-Trigger-Secret still opens protected routes', async () => {
+  process.env.TRIGGER_SECRET = 'trigger-secret';
+  await withServer(async (base) => {
+    const res = await fetch(`${base}/API/admin/trigger-automation/`, {
+      method: 'POST',
+      headers: { 'X-Trigger-Secret': 'trigger-secret' },
+    });
+    assert.equal(res.status, 200);
+  });
+});
+
+test('supabase.auth.getUser accepts a session and caches it', async () => {
+  process.env.TRIGGER_SECRET = 'trigger-secret';
+  let calls = 0;
+  setAuthClientForTests(fakeAuth(async (token) => {
+    calls += 1;
+    if (token === 'good-token') {
+      return { data: { user: { id: 'user-1', email: 'admin@example.com', role: 'authenticated' } }, error: null };
+    }
+    if (token === 'service-token') {
+      return { data: { user: { id: 'svc', role: 'service_role' } }, error: null };
+    }
+    return { data: { user: null }, error: { message: 'invalid' } };
+  }));
+
+  await withServer(async (base) => {
+    const denied = await fetch(`${base}/api/trigger-fetch`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer nope' },
+    });
+    assert.equal(denied.status, 401);
+
+    const service = await fetch(`${base}/api/admin/cron-status`, {
+      headers: { Authorization: 'Bearer service-token' },
+    });
+    assert.equal(service.status, 401);
+
+    const first = await fetch(`${base}/api/trigger-fetch`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer good-token' },
+    });
+    assert.equal(first.status, 200);
+    const second = await fetch(`${base}/API/admin/cron-status/`, {
+      headers: { Authorization: 'Bearer good-token' },
+    });
+    assert.equal(second.status, 200);
+    assert.equal(calls, 3);
+
+    const page = await fetch(`${base}/Admin/Missing-Images/?access_token=${encodeURIComponent('good-token')}`);
+    assert.equal(page.status, 200);
+    assert.match(await page.text(), /tool/);
+    assert.equal(calls, 3);
+
+    const queryOnApi = await fetch(`${base}/api/admin/trigger-automation?access_token=good-token`, {
+      method: 'POST',
+    });
     assert.equal(queryOnApi.status, 401);
   });
 });
 
-test('X-Trigger-Secret and a Supabase session JWT both allow admin routes', async () => {
+test('a thrown getUser call denies the request', async () => {
   process.env.TRIGGER_SECRET = 'trigger-secret';
-  process.env.SUPABASE_JWT_SECRET = JWT_SECRET;
-  process.env.SUPABASE_URL = SUPABASE_URL;
-  const token = userToken();
+  setAuthClientForTests(fakeAuth(async () => {
+    throw new Error('auth down');
+  }));
   await withServer(async (base) => {
-    const bySecret = await fetch(`${base}/api/admin/trigger-automation`, {
-      method: 'POST',
-      headers: { 'X-Trigger-Secret': 'trigger-secret' },
+    const res = await fetch(`${base}/api/admin/cron-status`, {
+      headers: { Authorization: 'Bearer good-token' },
     });
-    assert.equal(bySecret.status, 200);
-
-    const byJwt = await fetch(`${base}/api/trigger-fetch`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    assert.equal(byJwt.status, 200);
-
-    const page = await fetch(
-      `${base}/admin/missing-images?access_token=${encodeURIComponent(token)}`
-    );
-    assert.equal(page.status, 200);
-    assert.match(await page.text(), /tool/);
-  });
-});
-
-test('missing-images page returns HTML when locked', async () => {
-  process.env.TRIGGER_SECRET = 'trigger-secret';
-  await withServer(async (base) => {
-    const res = await fetch(`${base}/admin/missing-images`);
     assert.equal(res.status, 401);
-    assert.match(res.headers.get('content-type') || '', /html/);
-  });
-});
-
-test('JWT checks reject anon, service role, expired, bad signature, and wrong issuer', () => {
-  process.env.SUPABASE_JWT_SECRET = JWT_SECRET;
-  process.env.SUPABASE_URL = SUPABASE_URL;
-  const now = Math.floor(Date.now() / 1000);
-
-  assert.ok(verifySupabaseSessionJwt(userToken()));
-  assert.equal(verifySupabaseSessionJwt(userToken({ role: 'anon' })), null);
-  assert.equal(verifySupabaseSessionJwt(userToken({ role: 'service_role' })), null);
-  assert.equal(verifySupabaseSessionJwt(userToken({ exp: now - 120 })), null);
-  assert.equal(verifySupabaseSessionJwt(userToken({ iss: 'https://other.supabase.co/auth/v1' })), null);
-  assert.equal(verifySupabaseSessionJwt(signJwt(JSON.parse(Buffer.from(userToken().split('.')[1], 'base64url').toString()), 'other-secret')), null);
-  assert.equal(verifySupabaseSessionJwt(signJwt({
-    sub: 'user-1',
-    role: 'authenticated',
-    aud: 'authenticated',
-    iss: `${SUPABASE_URL}/auth/v1`,
-    exp: now + 3600,
-  }, JWT_SECRET, { alg: 'none', typ: 'JWT' })), null);
-});
-
-test('JWT secret alone locks routes even when TRIGGER_SECRET is unset', async () => {
-  process.env.SUPABASE_JWT_SECRET = JWT_SECRET;
-  process.env.SUPABASE_URL = SUPABASE_URL;
-  await withServer(async (base) => {
-    const open = await fetch(`${base}/api/admin/automation-logs`);
-    assert.equal(open.status, 401);
-    const authed = await fetch(`${base}/api/admin/automation-logs`, {
-      headers: { Authorization: `Bearer ${userToken()}` },
-    });
-    assert.equal(authed.status, 200);
   });
 });

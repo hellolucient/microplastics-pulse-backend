@@ -166,8 +166,7 @@ To set up and run the project locally, you'll generally need to:
         *   `GOOGLE_SEARCH_ENGINE_ID`
         *   `BLOB_READ_WRITE_TOKEN` (for Vercel Blob)
         *   `PORT` (for local backend server, e.g., 3001)
-        *   `TRIGGER_SECRET` (shared with the Cloudflare Worker and the GitHub Actions wake-up; see below)
-        *   `SUPABASE_JWT_SECRET` (Supabase Dashboard → Project Settings → API → JWT Secret. Used to verify admin session tokens.)
+        *   `TRIGGER_SECRET` (the only new variable for this lock; shared with the Cloudflare Worker and the GitHub Actions wake-up; see below)
     *   **Key variables for the frontend typically include:**
         *   `VITE_BACKEND_API_URL` (e.g., `http://localhost:3001`)
         *   Supabase client keys if direct Supabase calls are made from the frontend (e.g., for auth).
@@ -209,37 +208,24 @@ Full notes: `workers/mpw-daily-trigger/README.md`.
 
 ### Admin authentication
 
-Admin and write endpoints accept a request when **either**:
+Every route is protected except the public allowlist below. The path is normalised first (percent-decode, lowercase, collapse repeated slashes, drop `.` segments, strip a trailing slash) because Express matches routes without caring about case or a trailing slash.
+
+A protected request is allowed when **either**:
 
 *   header `X-Trigger-Secret` matches `TRIGGER_SECRET` (constant-time compare), or
-*   `Authorization: Bearer <supabase access token>` is a valid Supabase session JWT (`role` and `aud` are `authenticated`), checked with `SUPABASE_JWT_SECRET`. This is the same rule as the frontend admin login: any signed-in Supabase user. `GET /admin/missing-images` also accepts that JWT in `?access_token=` because the admin iframe cannot set a header on the document request.
+*   `Authorization: Bearer <supabase access token>` is a session `supabase.auth.getUser` accepts, using the `SUPABASE_URL` and `SUPABASE_SERVICE_KEY` already configured on the server. Results are cached in memory for 60 seconds. This is the same rule as the frontend admin login: any signed-in Supabase user. `GET /admin/missing-images` also accepts that token in `?access_token=` because the admin iframe cannot set a header on the document request.
 
-**TODO / fail-open:** if `TRIGGER_SECRET` is unset **and** `SUPABASE_JWT_SECRET` is unset, the process logs a loud error and allows those routes. Set at least one of them on Railway before you rely on the lock. Setting either one turns the lock on.
+`SUPABASE_JWT_SECRET` is not read.
 
-`SUPABASE_URL` is already used by the app. When it is set, the JWT `iss` must be `{SUPABASE_URL}/auth/v1`.
+**TODO / fail-open:** while `TRIGGER_SECRET` is unset, the process logs a loud error and allows protected routes. That is the only new Railway variable. Setting it turns the lock on. Admin browser sessions then verify with the existing Supabase URL and service key.
 
 The existing GitHub Actions wake-up (01:57 UTC) sends `X-Trigger-Secret` when the repository secret `TRIGGER_SECRET` is set. Use the same value as Railway and the Worker. Until that Actions secret exists, the 01:57 request still wakes Railway, but after Railway's `TRIGGER_SECRET` is set it will get 401 and will not start a run. The in-process cron at 02:00 and the Worker at 02:05 still run the job.
 
-#### Protected
-
-*   `POST /api/add-news`
-*   `GET /api/search-queries`
-*   `ALL /api/trigger-fetch`
-*   `POST /api/batch-update-stories`
-*   `GET /api/find-missing-summaries`
-*   `POST /api/batch-generate-summaries`
-*   `GET /api/find-missing-images`
-*   `POST /api/generate-next-missing-image`
-*   `POST /api/regenerate-image`
-*   `POST /api/batch-generate-images`
-*   `GET /admin/missing-images`
-*   Everything under `/api/admin/`, including `trigger-automation`, `check-emails`, `failed-urls` and `failed-urls/clear`, `automation-logs`, `cron-status`, `ai-usage-stats`, `ai-usage-recent`, `test-ai-logging`, `next-tweet-candidate`, `post-tweet`, `check-duplicates`, `rag-documents` (list, upload, delete, embeddings, status), and `/api/admin/chat` (including `generate-embeddings`)
-
 #### Left public
 
-These are what the public site calls with no auth:
+These are the only routes that stay open. Case, extra slashes, and a trailing slash do not matter.
 
-*   `GET /api`
+*   `GET /api` (health)
 *   `GET /api/latest-news`
 *   `GET /api/latest-news/search`
 *   `GET /api/story/:id`
@@ -248,6 +234,10 @@ These are what the public site calls with no auth:
 *   `GET /api/rag-documents/public/list`
 *   `GET /api/rag-documents/public/search`
 *   `GET /api/rag-documents/public/:id`
+
+#### Protected
+
+Everything else, including case and trailing-slash variants. That covers `POST /api/add-news`, `GET /api/search-queries`, `/api/trigger-fetch`, the batch summary and image endpoints, `/api/find-missing-images`, `/api/generate-next-missing-image`, `/api/regenerate-image`, `/admin/missing-images`, and everything under `/api/admin/` (`trigger-automation`, `check-emails`, `failed-urls`, `automation-logs`, `cron-status`, AI usage, tweets, duplicates, rag document admin, and `/api/admin/chat`).
 
 ## 9. Recent Improvements (August 2025)
 
