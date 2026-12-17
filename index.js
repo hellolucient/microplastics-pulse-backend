@@ -23,6 +23,7 @@ const {
   generateAndStoreImage
 } = require('./lib/coreLogic');
 const missingImagesPage = require('./lib/missingImagesPage');
+const { adminAuth } = require('./lib/adminAuth');
 
 // Add chat routes
 const chatRoutes = require('./api/admin/chat');
@@ -157,6 +158,10 @@ app.use(cors({
     return callback(new Error('The CORS policy for this site does not allow access from the specified Origin.'), false);
   }
 }));
+
+// Lock admin and write routes. Public reads are unchanged.
+// Fail-open until TRIGGER_SECRET or SUPABASE_JWT_SECRET is set. See lib/adminAuth.js.
+app.use(adminAuth);
 
 // --- API Endpoints ---
 app.get('/api', (req, res) => res.send('Microplastics Pulse Backend API is running!'));
@@ -1439,6 +1444,7 @@ const cronJob = cron.schedule(cronSchedule, async () => {
     console.log('[Scheduler] Triggering scheduled tasks due to schedule.');
     console.log(`[Scheduler] Current UTC time at trigger: ${new Date().toISOString()}`);
     try {
+        // In-process call. This does not go through HTTP, so adminAuth does not apply.
         const result = await runScheduledTasks();
         console.log(`[Scheduler] Scheduled tasks completed with status: ${result.status}`);
     } catch (error) {

@@ -1,0 +1,12 @@
+name = "mpw-daily-trigger"
+account_id = "4d9924ff72b543740cfc6f212d7d3fde"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+# Cron only. No public route. workers.dev is off so deploy does not publish
+# a URL. The fetch handler below still runs under `wrangler dev` (and if you
+# later set workers_dev = true) and requires TRIGGER_SECRET.
+workers_dev = false
+
+[triggers]
+crons = ["5 2 * * *"]
