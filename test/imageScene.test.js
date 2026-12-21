@@ -180,3 +180,164 @@ test('image prompt no longer seeds marine examples for unrelated articles', () =
   assert.match(prompt, /neurological health/);
   assert.doesNotMatch(prompt, /fishing boat/);
 });
+
+const GLOBAL_VARIETY_ARTICLES = [
+  ...SCREENSHOT_ARTICLES.filter((article) => !article.marine && article.name !== 'UV-328'),
+  {
+    name: 'endocrine disruptors 2026',
+    title: 'State of the Science of Endocrine-Disrupting Chemicals 2026',
+    url: 'https://www.who.int/publications/i/item/example-edc-2026',
+    summary: 'The report reviews endocrine-disrupting chemicals and hormone health, including everyday exposure from consumer products.',
+  },
+  {
+    name: 'lactiplantibacillus',
+    title: 'Lactiplantibacillus plantarum PDO and the gut microbiome',
+    url: 'https://www.sciencedirect.com/science/article/pii/Sexamplegut',
+    summary: 'The article examines Lactiplantibacillus plantarum and digestive health, including gut microbiome changes after microplastic exposure.',
+  },
+  {
+    name: 'cardiotoxicity',
+    title: 'Cardiotoxicity of Microplastics: An Emerging Cardiovascular Risk',
+    url: 'https://www.ahajournals.org/doi/example-cardiotoxicity',
+    summary: 'The review links microplastic exposure to cardiovascular risk, inflammation, and heart health.',
+  },
+];
+
+function promptSection(prompt, heading) {
+  const match = prompt.match(new RegExp(`${heading}:\\n([\\s\\S]*?)(?:\\n\\n[A-Z][A-Z ]+:|\\nNo text anywhere|$)`));
+  return match ? match[1].trim() : '';
+}
+
+test('global articles get varied people, demographics, and composition cues', () => {
+  const prompts = GLOBAL_VARIETY_ARTICLES.map((article) => ({
+    name: article.name,
+    prompt: buildImageGenerationPrompt(article.title, article.url, article.summary),
+    context: determineCulturalContext(article.title, article.url, briefForImage(article.summary)).context,
+  }));
+
+  for (const item of prompts) {
+    assert.equal(item.context, 'Global', `${item.name} should stay in Global context`);
+    assert.doesNotMatch(item.prompt, /natural mix of people/i);
+  }
+
+  const peopleSections = prompts.map((item) => promptSection(item.prompt, 'PEOPLE'));
+  const compositionSections = prompts.map((item) => promptSection(item.prompt, 'COMPOSITION'));
+  const uniquePeople = new Set(peopleSections);
+  const uniqueCompositions = new Set(compositionSections);
+
+  assert.ok(uniquePeople.size >= 4, `expected varied PEOPLE cues, got ${uniquePeople.size}`);
+  assert.ok(uniqueCompositions.size >= 4, `expected varied COMPOSITION cues, got ${uniqueCompositions.size}`);
+  assert.ok(peopleSections.some((section) => /Do not include any people/i.test(section)), 'some global articles should be object-focused with no people');
+  assert.ok(peopleSections.some((section) => /Include exactly one person/i.test(section)), 'some global articles should cast one person');
+  assert.ok(peopleSections.some((section) => /\bman\b/i.test(section)), 'global casting should include men');
+  assert.ok(peopleSections.some((section) => /\bwoman\b/i.test(section)), 'global casting should include women');
+  assert.ok(peopleSections.some((section) => /young adult/i.test(section)), 'global casting should include young adults');
+  assert.ok(peopleSections.some((section) => /middle-aged/i.test(section)), 'global casting should include middle-aged adults');
+  assert.ok(peopleSections.some((section) => /older adult/i.test(section)), 'global casting should include older adults');
+
+  const backgrounds = ['Black', 'white', 'East Asian', 'South Asian', 'Middle Eastern', 'Hispanic or Latino'];
+  const seenBackgrounds = backgrounds.filter((background) => peopleSections.some((section) => section.includes(background)));
+  assert.ok(seenBackgrounds.length >= 3, `expected varied global backgrounds, saw: ${seenBackgrounds.join(', ') || 'none'}`);
+});
+
+test('regional articles cast people who belong to that place', () => {
+  const regionalArticles = [
+    {
+      title: 'Microplastics in Kenyan drinking water',
+      url: 'https://example.com/kenya-water',
+      context: 'Kenyan',
+      people: /Kenyan/,
+    },
+    {
+      title: 'Plastic waste monitoring in Nairobi clinics',
+      url: 'https://example.com/nairobi-clinics',
+      context: 'Kenyan',
+      people: /Kenyan/,
+    },
+    {
+      title: 'Microplastic exposure across sub-Saharan Africa',
+      url: 'https://example.com/ssa-plastics',
+      context: 'Sub-Saharan African',
+      people: /sub-Saharan Africa/,
+    },
+    {
+      title: 'Bottled water survey in Lagos markets',
+      url: 'https://example.com/lagos-water',
+      context: 'Nigerian',
+      people: /Nigerian/,
+    },
+    {
+      title: 'Microplastics in Japanese seafood markets',
+      url: 'https://www.asahi.com/example',
+      context: 'Japanese',
+      people: /Japanese/,
+    },
+    {
+      title: 'Microplastic content of toothpastes from India',
+      url: 'https://www.tandfonline.com/doi/full/example',
+      context: 'Indian',
+      people: /Indian/,
+    },
+    {
+      title: 'Packaging waste policy in South Asia',
+      url: 'https://example.com/south-asia-packaging',
+      context: 'South Asian',
+      people: /South Asian/,
+    },
+    {
+      title: 'River plastic leakage in Latin America',
+      url: 'https://example.com/latam-rivers',
+      context: 'Latin American',
+      people: /Latin American/,
+    },
+    {
+      title: 'Coastal cleanup crews in Brazil',
+      url: 'https://example.com/brazil-coast',
+      context: 'Brazilian',
+      people: /Brazilian/,
+    },
+  ];
+
+  for (const article of regionalArticles) {
+    const context = determineCulturalContext(article.title, article.url, '');
+    const prompt = buildImageGenerationPrompt(article.title, article.url, 'The article reports local findings about plastic pollution and public health.');
+    assert.equal(context.context, article.context, `${article.title} mapped to ${context.context}`);
+    assert.match(prompt, article.people, `${article.title} prompt missing regional people cue`);
+    assert.doesNotMatch(prompt, /natural mix of people/i);
+    assert.doesNotMatch(prompt, /Black|East Asian|Hispanic or Latino|Middle Eastern/, `${article.title} should not use Global demographic rotation`);
+  }
+});
+
+test('regional matching keeps whole-word discipline and avoids substring false positives', () => {
+  assert.equal(determineCulturalContext('Indiana plastics recycling update', 'https://example.com/story', '').context, 'Global');
+  assert.equal(determineCulturalContext('A chairman reviews packaging rules', 'https://example.com/story', '').context, 'Global');
+  assert.equal(determineCulturalContext('Woman-led cleanup volunteer notes', 'https://example.com/story', '').context, 'Global');
+  assert.equal(determineCulturalContext('Ukraine plastics monitoring', 'https://example.com/story', '').context, 'Global');
+  assert.equal(determineCulturalContext('Research methods for microplastics', 'https://example.com/story', '').context, 'Global');
+  assert.equal(determineCulturalContext('Coastal monitoring', 'https://startup.co/story', '').context, 'Global');
+  assert.equal(determineCulturalContext('Kenya river plastics survey', 'https://example.com/story', '').context, 'Kenyan');
+  assert.equal(determineCulturalContext('Nigeria market packaging study', 'https://example.com/story', '').context, 'Nigerian');
+  assert.equal(determineCulturalContext('South African wastewater plants', 'https://example.com/story', '').context, 'South African');
+  assert.equal(
+    determineCulturalContext(
+      'UV-328 - ECHA',
+      'https://www.echa.europa.eu/documents/10162/example',
+      'The European Chemicals Agency is assessing UV-328.'
+    ).context,
+    'European'
+  );
+  assert.equal(determineCulturalContext('South Asia drinking water report', 'https://example.com/story', '').context, 'South Asian');
+  assert.equal(determineCulturalContext('Latin America plastics treaty talks', 'https://example.com/story', '').context, 'Latin American');
+  assert.notEqual(determineCulturalContext('Latin America plastics treaty talks', 'https://example.com/story', '').context, 'American');
+});
+
+test('image prompts forbid floating diagrams, infographics, and overlays', () => {
+  const gut = GLOBAL_VARIETY_ARTICLES.find((article) => article.name === 'lactiplantibacillus');
+  const prompt = buildImageGenerationPrompt(gut.title, gut.url, gut.summary);
+
+  assert.match(prompt, /NO FLOATING DIAGRAMS, HOLOGRAMS, INFOGRAPHICS, OR OVERLAYS/);
+  assert.match(prompt, /gut-brain graphics/);
+  assert.match(prompt, /Strictly real-world editorial photography/);
+  assert.match(prompt, /plastic salad container/);
+  assert.doesNotMatch(prompt, /natural mix of people/i);
+});
